@@ -51,6 +51,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             'user',
             'customer_name',
             'status',
+            'idempotency_key',
             'total_amount',
             'items',
             'created_at',

@@ -27,6 +27,14 @@ class Order(models.Model):
         db_index=True,
         help_text="Current lifecycle status of the order"
     )
+    idempotency_key = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        help_text="Optional client-supplied key to prevent duplicate order creation on retries",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     approved_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the order was approved by an admin")

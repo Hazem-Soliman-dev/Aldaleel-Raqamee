@@ -1,6 +1,11 @@
+import importlib.util
+from django.conf import settings
+from django.contrib.auth import get_user_model, login
 from django.db.models import Q
-from django.shortcuts import render
-from rest_framework import viewsets, status, permissions
+from django.http import HttpResponseForbidden
+from django.shortcuts import redirect, render
+from django.views.decorators.http import require_POST
+from rest_framework import viewsets, status, permissions, serializers as drf_serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
@@ -10,6 +15,48 @@ from products.models import Product
 from .models import Order
 from .serializers import OrderCreateSerializer, OrderDetailSerializer
 from .services import OrderService
+
+
+@require_POST
+def demo_login_view(request):
+    """
+    One-click demo account login for portfolio evaluation (customer or admin).
+    Can be disabled via ALLOW_DEMO_LOGIN=False in production environments.
+    """
+    if not settings.ALLOW_DEMO_LOGIN:
+        return HttpResponseForbidden("Demo login is disabled.")
+
+    role = request.POST.get('role')
+    User = get_user_model()
+    if role == 'admin':
+        user, created = User.objects.get_or_create(
+            username='admin',
+            defaults={
+                'email': 'admin@example.com',
+                'is_staff': True,
+                'is_superuser': True,
+            },
+        )
+        if created:
+            user.set_password('admin123')
+            user.save()
+    elif role == 'customer':
+        user, created = User.objects.get_or_create(
+            username='customer',
+            defaults={
+                'email': 'customer@example.com',
+                'is_staff': False,
+                'is_superuser': False,
+            },
+        )
+        if created:
+            user.set_password('customer123')
+            user.save()
+    else:
+        return redirect('/shop/')
+
+    login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    return redirect('/shop/')
 
 
 def shop_view(request):
@@ -35,6 +82,8 @@ def shop_view(request):
         'products': products,
         'orders': orders,
         'user': request.user,
+        'allow_demo_login': settings.ALLOW_DEMO_LOGIN,
+        'api_docs_url': '/api/docs/' if importlib.util.find_spec('drf_spectacular') else '/api/',
     })
 
 
@@ -81,13 +130,24 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         serializer = OrderCreateSerializer(data=data)
         serializer.is_valid(raise_exception=True)
 
+        raw_key = request.headers.get('Idempotency-Key')
+        idempotency_key = raw_key.strip() if raw_key else None
+        if idempotency_key == '':
+            idempotency_key = None
+        if idempotency_key and len(idempotency_key) > 128:
+            raise drf_serializers.ValidationError({
+                'Idempotency-Key': 'Idempotency-Key must be at most 128 characters.'
+            })
+
         order = OrderService.create_order(
             customer_name=serializer.validated_data['customer_name'],
             items_data=serializer.validated_data['items'],
             user=request.user,
+            idempotency_key=idempotency_key,
         )
 
-        return self._serialize_order(order.id, status.HTTP_201_CREATED)
+        status_code = status.HTTP_201_CREATED if getattr(order, '_was_created', True) else status.HTTP_200_OK
+        return self._serialize_order(order.id, status_code)
 
     @action(detail=True, methods=['post'], url_path='approve', permission_classes=[permissions.IsAdminUser])
     def approve(self, request, pk=None):
@@ -102,7 +162,7 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         """
         Reject a PENDING order by administrator and release reserved stock back to catalog.
         """
-        order = OrderService.reject_order(order_id=pk)
+        order = OrderService.reject_order(order_id=pk, actor=request.user)
         return self._serialize_order(order.id)
 
     @action(detail=True, methods=['post'], url_path='cancel')
@@ -112,5 +172,5 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         Scoped via get_object() so customers can only cancel their own orders.
         """
         order = self.get_object()
-        order = OrderService.cancel_order(order_id=order.id)
+        order = OrderService.cancel_order(order_id=order.id, actor=request.user)
         return self._serialize_order(order.id)

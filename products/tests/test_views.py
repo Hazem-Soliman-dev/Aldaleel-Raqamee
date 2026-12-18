@@ -3,6 +3,7 @@ from django.test import TestCase
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
+from orders.services import OrderService
 from products.models import Product
 
 User = get_user_model()
@@ -194,3 +195,22 @@ class ProductAPITest(TestCase):
         self.client.force_authenticate(user=self.customer_user)
         response = self.client.delete(f'/api/products/{self.p1.id}/')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_view_product_stock_movements_and_customer_gets_403(self):
+        OrderService.create_order(
+            "testcustomer",
+            [{"product_id": self.p1.id, "quantity": 2}],
+            user=self.customer_user,
+        )
+
+        self.client.force_authenticate(user=self.customer_user)
+        res_cust = self.client.get(f'/api/products/{self.p1.id}/movements/')
+        self.assertEqual(res_cust.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin_user)
+        res_admin = self.client.get(f'/api/products/{self.p1.id}/movements/')
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_admin.data['count'], 1)
+        self.assertEqual(res_admin.data['results'][0]['reason'], 'RESERVE')
+        self.assertEqual(res_admin.data['results'][0]['delta'], -2)
+        self.assertEqual(res_admin.data['results'][0]['actor_username'], 'testcustomer')
