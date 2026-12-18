@@ -10,7 +10,6 @@ from products.models import Product
 from .models import Order
 from .serializers import OrderCreateSerializer, OrderDetailSerializer
 from .services import OrderService
-from common.exceptions import InvalidOrderStateException
 
 
 def shop_view(request):
@@ -65,6 +64,11 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
             names.append(user.get_full_name())
         return queryset.filter(Q(user=user) | Q(user__isnull=True, customer_name__in=names))
 
+    def _serialize_order(self, order_id: int, status_code: int = status.HTTP_200_OK) -> Response:
+        order_detailed = Order.objects.prefetch_related('items__product').get(id=order_id)
+        output_serializer = OrderDetailSerializer(order_detailed)
+        return Response(output_serializer.data, status=status_code)
+
     def create(self, request, *args, **kwargs):
         """
         Create order and reserve stock atomically (US-002).
@@ -83,9 +87,7 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
             user=request.user,
         )
 
-        order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
-        output_serializer = OrderDetailSerializer(order_detailed)
-        return Response(output_serializer.data, status=status.HTTP_201_CREATED)
+        return self._serialize_order(order.id, status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'], url_path='approve', permission_classes=[permissions.IsAdminUser])
     def approve(self, request, pk=None):
@@ -93,9 +95,7 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         Approve a PENDING order by administrator. Stock remains reserved.
         """
         order = OrderService.approve_order(order_id=pk)
-        order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
-        output_serializer = OrderDetailSerializer(order_detailed)
-        return Response(output_serializer.data, status=status.HTTP_200_OK)
+        return self._serialize_order(order.id)
 
     @action(detail=True, methods=['post'], url_path='reject', permission_classes=[permissions.IsAdminUser])
     def reject(self, request, pk=None):
@@ -103,9 +103,7 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         Reject a PENDING order by administrator and release reserved stock back to catalog.
         """
         order = OrderService.reject_order(order_id=pk)
-        order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
-        output_serializer = OrderDetailSerializer(order_detailed)
-        return Response(output_serializer.data, status=status.HTTP_200_OK)
+        return self._serialize_order(order.id)
 
     @action(detail=True, methods=['post'], url_path='cancel')
     def cancel(self, request, pk=None):
@@ -115,6 +113,4 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         """
         order = self.get_object()
         order = OrderService.cancel_order(order_id=order.id)
-        order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
-        output_serializer = OrderDetailSerializer(order_detailed)
-        return Response(output_serializer.data, status=status.HTTP_200_OK)
+        return self._serialize_order(order.id)

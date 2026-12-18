@@ -1,10 +1,8 @@
-﻿import time
-import concurrent.futures
+﻿import concurrent.futures
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase
 from django.db import connection
-from django.db.utils import OperationalError
 from rest_framework import status
 from rest_framework.test import APIClient
 from products.models import Product

@@ -1,9 +1,11 @@
 from decimal import Decimal
-from django.test import TestCase
+from django.contrib import admin
+from django.test import RequestFactory, TestCase
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
 from products.models import Product
+from orders.admin import OrderAdmin
 from orders.models import Order, OrderItem, OrderStatus
 from orders.services import OrderService
 
@@ -228,6 +230,8 @@ class OrderAPITest(TestCase):
         res_anon = self.client.get('/shop/')
         self.assertEqual(res_anon.status_code, status.HTTP_200_OK)
         self.assertContains(res_anon, 'Log in')
+        self.assertContains(res_anon, 'shop/styles.css')
+        self.assertContains(res_anon, 'shop/app.js')
 
         # Authenticated user visit
         self.client.force_login(self.customer1)
@@ -365,5 +369,63 @@ class OrderAPITest(TestCase):
 
         self.p1.refresh_from_db()
         self.assertEqual(self.p1.stock_quantity, 5)
+
+    def test_cancel_and_reject_multi_item_order_restores_all_products(self):
+        self.client.force_authenticate(user=self.customer1)
+        order1 = OrderService.create_order(
+            "alice",
+            [
+                {"product_id": self.p1.id, "quantity": 2},
+                {"product_id": self.p2.id, "quantity": 3},
+            ],
+            user=self.customer1,
+        )
+        self.p1.refresh_from_db()
+        self.p2.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 8)
+        self.assertEqual(self.p2.stock_quantity, 2)
+
+        res_cancel = self.client.post(f'/api/orders/{order1.id}/cancel/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
+        self.p1.refresh_from_db()
+        self.p2.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 10)
+        self.assertEqual(self.p2.stock_quantity, 5)
+
+        order2 = OrderService.create_order(
+            "alice",
+            [
+                {"product_id": self.p1.id, "quantity": 2},
+                {"product_id": self.p2.id, "quantity": 3},
+            ],
+            user=self.customer1,
+        )
+        self.client.force_authenticate(user=self.admin_user)
+        res_reject = self.client.post(f'/api/orders/{order2.id}/reject/')
+        self.assertEqual(res_reject.status_code, status.HTTP_200_OK)
+        self.p1.refresh_from_db()
+        self.p2.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 10)
+        self.assertEqual(self.p2.stock_quantity, 5)
+
+    def test_order_admin_queryset_prefetches_items_without_n_plus_1(self):
+        for i in range(3):
+            OrderService.create_order(
+                f"Cust-{i}",
+                [{"product_id": self.p1.id, "quantity": 1}, {"product_id": self.p2.id, "quantity": 1}],
+                user=self.customer1,
+            )
+
+        request = RequestFactory().get('/admin/orders/order/')
+        request.user = self.admin_user
+        order_admin = OrderAdmin(Order, admin.site)
+
+        with self.assertNumQueries(2):
+            orders = list(order_admin.get_queryset(request))
+            totals = [order.total_amount for order in orders]
+
+        self.assertEqual(len(totals), 3)
+        for total in totals:
+            self.assertEqual(total, Decimal("1150.00"))
 
 
