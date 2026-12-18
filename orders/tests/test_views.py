@@ -590,4 +590,17 @@ class OrderAPITest(TestCase):
         self.assertEqual(reject_move.delta, 3)
         self.assertEqual(reject_move.actor, self.admin_user)
 
+    def test_admin_login_and_user_permissions_work_without_auth_group_error(self):
+        res_anon = self.client.get('/admin/login/')
+        self.assertEqual(res_anon.status_code, status.HTTP_200_OK)
+
+        self.client.force_login(self.customer1)
+        self.assertEqual(self.customer1.get_all_permissions(), set())
+        res_customer = self.client.get('/admin/login/?next=/admin/')
+        self.assertEqual(res_customer.status_code, status.HTTP_200_OK)
+
+        self.client.force_login(self.admin_user)
+        res_admin = self.client.get('/admin/')
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+
 
