@@ -1,5 +1,6 @@
 from decimal import Decimal
 from django.contrib import admin
+from django.contrib.messages.storage.fallback import FallbackStorage
 from django.test import RequestFactory, TestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
@@ -533,5 +534,60 @@ class OrderAPITest(TestCase):
         with override_settings(ALLOW_DEMO_LOGIN=False):
             res_disabled = self.client.post('/shop/demo-login/', {'role': 'customer'})
             self.assertEqual(res_disabled.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_idempotency_key_over_128_chars_returns_400(self):
+        self.client.force_authenticate(user=self.customer1)
+        long_key = 'k' * 129
+        response = self.client.post(
+            '/api/orders/',
+            {"items": [{"product_id": self.p1.id, "quantity": 1}]},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY=long_key,
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Idempotency-Key', response.data)
+
+    def test_order_admin_bulk_approve_and_reject_actions(self):
+        order_pending_approve = OrderService.create_order(
+            "CustApprove", [{"product_id": self.p1.id, "quantity": 2}], user=self.customer1
+        )
+        order_pending_reject = OrderService.create_order(
+            "CustReject", [{"product_id": self.p1.id, "quantity": 3}], user=self.customer1
+        )
+        order_already_approved = OrderService.create_order(
+            "CustAlready", [{"product_id": self.p1.id, "quantity": 1}], user=self.customer1
+        )
+        OrderService.approve_order(order_already_approved.id)
+
+        order_admin = OrderAdmin(Order, admin.site)
+        request = RequestFactory().post('/admin/orders/order/')
+        request.user = self.admin_user
+        request.session = 'session'
+        request._messages = FallbackStorage(request)
+
+        order_admin.approve_selected_orders(
+            request,
+            Order.objects.filter(id__in=[order_pending_approve.id, order_already_approved.id]),
+        )
+        order_pending_approve.refresh_from_db()
+        self.assertEqual(order_pending_approve.status, OrderStatus.APPROVED)
+
+        order_admin.reject_selected_orders(
+            request,
+            Order.objects.filter(id__in=[order_pending_reject.id, order_already_approved.id]),
+        )
+        order_pending_reject.refresh_from_db()
+        order_already_approved.refresh_from_db()
+        self.assertEqual(order_pending_reject.status, OrderStatus.REJECTED)
+        self.assertEqual(order_already_approved.status, OrderStatus.APPROVED)
+
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 7)
+        reject_move = StockMovement.objects.get(
+            order=order_pending_reject,
+            reason=StockMovementReason.REJECT_RELEASE,
+        )
+        self.assertEqual(reject_move.delta, 3)
+        self.assertEqual(reject_move.actor, self.admin_user)
 
 
