@@ -1,10 +1,12 @@
 ﻿from decimal import Decimal
-from django.test import TestCase
+from django.contrib import admin
+from django.test import RequestFactory, TestCase
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
 from orders.services import OrderService
-from products.models import Product
+from products.admin import ProductAdmin
+from products.models import Product, StockMovement, StockMovementReason
 
 User = get_user_model()
 
@@ -214,3 +216,27 @@ class ProductAPITest(TestCase):
         self.assertEqual(res_admin.data['results'][0]['reason'], 'RESERVE')
         self.assertEqual(res_admin.data['results'][0]['delta'], -2)
         self.assertEqual(res_admin.data['results'][0]['actor_username'], 'testcustomer')
+
+    def test_product_admin_save_model_logs_admin_adjust_movement(self):
+        product_admin = ProductAdmin(Product, admin.site)
+        request = RequestFactory().post(f'/admin/products/product/{self.p1.id}/change/')
+        request.user = self.admin_user
+
+        self.p1.stock_quantity = 22
+        product_admin.save_model(request, self.p1, form=None, change=True)
+
+        movements = StockMovement.objects.filter(product=self.p1, reason=StockMovementReason.ADMIN_ADJUST)
+        self.assertEqual(movements.count(), 1)
+        move = movements.first()
+        self.assertEqual(move.delta, 7)
+        self.assertEqual(move.stock_before, 15)
+        self.assertEqual(move.stock_after, 22)
+        self.assertEqual(move.actor, self.admin_user)
+
+        # Saving again without changing stock_quantity should not log a duplicate adjustment
+        self.p1.name = "Updated Keyboard"
+        product_admin.save_model(request, self.p1, form=None, change=True)
+        self.assertEqual(
+            StockMovement.objects.filter(product=self.p1, reason=StockMovementReason.ADMIN_ADJUST).count(),
+            1,
+        )
