@@ -1,5 +1,4 @@
 from collections import defaultdict
-from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from django.http import Http404
@@ -74,11 +73,15 @@ class OrderService:
                         available=product.stock_quantity
                     )
 
-            # Deduct stock for all products
-            for pid, required_qty in consolidated.items():
+            # Deduct stock for all products in a single bulk update
+            now = timezone.now()
+            products_to_update = []
+            for pid in sorted_product_ids:
                 product = product_map[pid]
-                product.stock_quantity -= required_qty
-                product.save(update_fields=['stock_quantity', 'updated_at'])
+                product.stock_quantity -= consolidated[pid]
+                product.updated_at = now
+                products_to_update.append(product)
+            Product.objects.bulk_update(products_to_update, ['stock_quantity', 'updated_at'])
 
             # Create the order record with PENDING status
             order = Order.objects.create(
@@ -125,9 +128,16 @@ class OrderService:
             return order
 
     @classmethod
-    def reject_order(cls, order_id: int) -> Order:
+    def _release_stock_and_transition(
+        cls,
+        order_id: int,
+        target_status: str,
+        timestamp_field: str,
+        action_label: str,
+    ) -> Order:
         """
-        Atomically rejects a PENDING order by an administrator and restores reserved stock.
+        Atomically transition a PENDING order to a terminal release status (REJECTED/CANCELLED)
+        and restore all reserved product stock using deterministic row locks.
         """
         with transaction.atomic():
             try:
@@ -137,29 +147,46 @@ class OrderService:
 
             if order.status != OrderStatus.PENDING:
                 raise InvalidOrderStateException(
-                    f"Order #{order_id} cannot be rejected because its current status is '{order.status}'. "
-                    f"Only orders in 'PENDING' status can be rejected."
+                    f"Order #{order_id} cannot be {action_label} because its current status is '{order.status}'. "
+                    f"Only orders in 'PENDING' status can be {action_label}."
                 )
 
-            # Retrieve order items and lock products in deterministic ID order
-            items = list(order.items.select_related('product').all())
-            product_ids = sorted({item.product_id for item in items})
+            items = list(order.items.all())
+            restored = defaultdict(int)
+            for item in items:
+                restored[item.product_id] += item.quantity
+
+            product_ids = sorted(restored.keys())
             products_qs = Product.objects.select_for_update().filter(id__in=product_ids)
             product_map = {p.id: p for p in products_qs}
 
-            # Restore reserved quantities back to product stock
-            for item in items:
-                product = product_map.get(item.product_id)
+            now = timezone.now()
+            products_to_update = []
+            for pid in product_ids:
+                product = product_map.get(pid)
                 if product:
-                    product.stock_quantity += item.quantity
-                    product.save(update_fields=['stock_quantity', 'updated_at'])
+                    product.stock_quantity += restored[pid]
+                    product.updated_at = now
+                    products_to_update.append(product)
+            if products_to_update:
+                Product.objects.bulk_update(products_to_update, ['stock_quantity', 'updated_at'])
 
-            # Mark order as rejected
-            order.status = OrderStatus.REJECTED
-            order.rejected_at = timezone.now()
-            order.save(update_fields=['status', 'rejected_at', 'updated_at'])
-
+            order.status = target_status
+            setattr(order, timestamp_field, now)
+            order.save(update_fields=['status', timestamp_field, 'updated_at'])
             return order
+
+    @classmethod
+    def reject_order(cls, order_id: int) -> Order:
+        """
+        Atomically rejects a PENDING order by an administrator and restores reserved stock.
+        """
+        return cls._release_stock_and_transition(
+            order_id=order_id,
+            target_status=OrderStatus.REJECTED,
+            timestamp_field='rejected_at',
+            action_label='rejected',
+        )
 
     @classmethod
     def cancel_order(cls, order_id: int) -> Order:
@@ -171,36 +198,9 @@ class OrderService:
         - TASK-014: Prevent double release
         - TASK-015: Handle invalid state transitions (409 Conflict if not PENDING)
         """
-        with transaction.atomic():
-            try:
-                # Lock order row
-                order = Order.objects.select_for_update().get(id=order_id)
-            except Order.DoesNotExist:
-                raise Http404(f"Order #{order_id} not found.")
-
-            # Reject invalid state transitions and double release
-            if order.status != OrderStatus.PENDING:
-                raise InvalidOrderStateException(
-                    f"Order #{order_id} cannot be cancelled because its current status is '{order.status}'. "
-                    f"Only orders in 'PENDING' status can be cancelled."
-                )
-
-            # Retrieve order items and lock products in deterministic ID order
-            items = list(order.items.select_related('product').all())
-            product_ids = sorted({item.product_id for item in items})
-            products_qs = Product.objects.select_for_update().filter(id__in=product_ids)
-            product_map = {p.id: p for p in products_qs}
-
-            # Restore reserved quantities back to product stock
-            for item in items:
-                product = product_map.get(item.product_id)
-                if product:
-                    product.stock_quantity += item.quantity
-                    product.save(update_fields=['stock_quantity', 'updated_at'])
-
-            # Mark order as cancelled
-            order.status = OrderStatus.CANCELLED
-            order.cancelled_at = timezone.now()
-            order.save(update_fields=['status', 'cancelled_at', 'updated_at'])
-
-            return order
+        return cls._release_stock_and_transition(
+            order_id=order_id,
+            target_status=OrderStatus.CANCELLED,
+            timestamp_field='cancelled_at',
+            action_label='cancelled',
+        )
