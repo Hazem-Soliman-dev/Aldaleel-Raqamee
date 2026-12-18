@@ -24,6 +24,9 @@ class OrderAdmin(admin.ModelAdmin):
     inlines = [OrderItemInline]
     actions = ['approve_selected_orders', 'reject_selected_orders']
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('user').prefetch_related('items')
+
     @admin.action(description="Approve selected PENDING orders")
     def approve_selected_orders(self, request, queryset):
         success_count = 0
