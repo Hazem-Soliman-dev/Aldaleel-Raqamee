@@ -196,8 +196,8 @@
                                             {% if product.stock_quantity > 0 %}
                                                 <button class="btn btn-sm btn-outline-primary px-3" 
                                                         data-id="{{ product.id }}"
-                                                        data-name="{{ product.name|escapejs }}"
-                                                        data-sku="{{ product.sku|escapejs }}"
+                                                        data-name="{{ product.name }}"
+                                                        data-sku="{{ product.sku }}"
                                                         data-price="{{ product.price }}"
                                                         data-stock="{{ product.stock_quantity }}"
                                                         onclick="handleAddToCart(this)">
@@ -426,11 +426,15 @@
             return cookieValue;
         }
 
-        function showAlert(msg, type='success') {
+        function showAlert(msg, type='success', allowHtml=false) {
             const box = document.getElementById('alertBox');
             const txt = document.getElementById('alertMsg');
             box.className = `alert alert-${type} alert-dismissible fade show shadow-sm`;
-            txt.innerHTML = msg;
+            if (allowHtml === true) {
+                txt.innerHTML = msg;
+            } else {
+                txt.textContent = msg;
+            }
             box.classList.remove('d-none');
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -446,7 +450,7 @@
 
         function addToCart(id, name, sku, price, maxStock) {
             if (!isUserAuthenticated) {
-                showAlert('Please <a href="/api-auth/login/?next=/shop/" class="alert-link">Log in</a> to reserve products and place orders.', 'warning');
+                showAlert('Please <a href="/api-auth/login/?next=/shop/" class="alert-link">Log in</a> to reserve products and place orders.', 'warning', true);
                 return;
             }
 
@@ -475,7 +479,7 @@
             }
 
             renderCart();
-            showAlert(`Added <strong>${name}</strong> to your reservation builder.`, 'info');
+            showAlert(`Added ${name} to your reservation builder.`, 'info');
         }
 
         function updateCartQty(id, delta) {
@@ -537,7 +541,7 @@
             emptyBox.classList.add('d-none');
             cartContainer.classList.remove('d-none');
 
-            tableBody.innerHTML = '';
+            tableBody.replaceChildren();
             let totalQty = 0;
             let grandTotal = 0;
 
@@ -547,27 +551,70 @@
                 grandTotal += subtotal;
 
                 const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td>
-                        <div class="fw-bold text-dark">${item.name}</div>
-                        <small class="text-muted">$${item.price.toFixed(2)} each &bull; <code>${item.sku}</code></small>
-                    </td>
-                    <td class="text-center">
-                        <div class="d-flex align-items-center justify-content-center">
-                            <button class="btn btn-outline-secondary qty-btn btn-sm" onclick="updateCartQty(${item.id}, -1)">-</button>
-                            <input type="number" class="form-control cart-qty-input mx-1 form-control-sm" 
-                                   value="${item.quantity}" min="1" max="${item.stock}" 
-                                   onchange="setCartQtyDirect(${item.id}, this.value)">
-                            <button class="btn btn-outline-secondary qty-btn btn-sm" onclick="updateCartQty(${item.id}, 1)">+</button>
-                        </div>
-                    </td>
-                    <td class="text-end fw-bold text-dark">$${subtotal.toFixed(2)}</td>
-                    <td class="text-end">
-                        <button class="btn btn-link text-danger p-0" title="Remove" onclick="removeFromCart(${item.id})">
-                            <i class="bi bi-x-circle-fill"></i>
-                        </button>
-                    </td>
-                `;
+
+                const nameTd = document.createElement('td');
+                const nameDiv = document.createElement('div');
+                nameDiv.className = 'fw-bold text-dark';
+                nameDiv.textContent = item.name;
+                const metaSmall = document.createElement('small');
+                metaSmall.className = 'text-muted';
+                metaSmall.appendChild(document.createTextNode(`$${item.price.toFixed(2)} each • `));
+                const skuCode = document.createElement('code');
+                skuCode.textContent = item.sku;
+                metaSmall.appendChild(skuCode);
+                nameTd.appendChild(nameDiv);
+                nameTd.appendChild(metaSmall);
+
+                const qtyTd = document.createElement('td');
+                qtyTd.className = 'text-center';
+                const qtyWrap = document.createElement('div');
+                qtyWrap.className = 'd-flex align-items-center justify-content-center';
+
+                const decBtn = document.createElement('button');
+                decBtn.type = 'button';
+                decBtn.className = 'btn btn-outline-secondary qty-btn btn-sm';
+                decBtn.textContent = '-';
+                decBtn.addEventListener('click', () => updateCartQty(item.id, -1));
+
+                const qtyInput = document.createElement('input');
+                qtyInput.type = 'number';
+                qtyInput.className = 'form-control cart-qty-input mx-1 form-control-sm';
+                qtyInput.value = String(item.quantity);
+                qtyInput.min = '1';
+                qtyInput.max = String(item.stock);
+                qtyInput.addEventListener('change', (e) => setCartQtyDirect(item.id, e.target.value));
+
+                const incBtn = document.createElement('button');
+                incBtn.type = 'button';
+                incBtn.className = 'btn btn-outline-secondary qty-btn btn-sm';
+                incBtn.textContent = '+';
+                incBtn.addEventListener('click', () => updateCartQty(item.id, 1));
+
+                qtyWrap.appendChild(decBtn);
+                qtyWrap.appendChild(qtyInput);
+                qtyWrap.appendChild(incBtn);
+                qtyTd.appendChild(qtyWrap);
+
+                const totalTd = document.createElement('td');
+                totalTd.className = 'text-end fw-bold text-dark';
+                totalTd.textContent = `$${subtotal.toFixed(2)}`;
+
+                const removeTd = document.createElement('td');
+                removeTd.className = 'text-end';
+                const removeBtn = document.createElement('button');
+                removeBtn.type = 'button';
+                removeBtn.className = 'btn btn-link text-danger p-0';
+                removeBtn.title = 'Remove';
+                const removeIcon = document.createElement('i');
+                removeIcon.className = 'bi bi-x-circle-fill';
+                removeBtn.appendChild(removeIcon);
+                removeBtn.addEventListener('click', () => removeFromCart(item.id));
+                removeTd.appendChild(removeBtn);
+
+                tr.appendChild(nameTd);
+                tr.appendChild(qtyTd);
+                tr.appendChild(totalTd);
+                tr.appendChild(removeTd);
                 tableBody.appendChild(tr);
             });
 
@@ -578,7 +625,7 @@
 
         async function submitMultiProductOrder() {
             if (!isUserAuthenticated) {
-                showAlert('Please <a href="/api-auth/login/?next=/shop/" class="alert-link">Log in</a> to place your order.', 'warning');
+                showAlert('Please <a href="/api-auth/login/?next=/shop/" class="alert-link">Log in</a> to place your order.', 'warning', true);
                 return;
             }
 
@@ -621,7 +668,7 @@
                 const data = await res.json();
                 if (res.ok) {
                     clearCart();
-                    showAlert(`Reservation confirmed! <strong>Order #${data.id}</strong> created successfully with reserved stock.`, 'success');
+                    showAlert(`Reservation confirmed! Order #${data.id} created successfully with reserved stock.`, 'success');
                     setTimeout(() => location.reload(), 1000);
                 } else {
                     const errMsg = data.error || data.detail || (data.items ? JSON.stringify(data.items) : JSON.stringify(data));
