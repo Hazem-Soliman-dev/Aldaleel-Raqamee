@@ -1,4 +1,5 @@
 ﻿from decimal import Decimal
+from django.conf import settings
 from django.db import models
 from django.core.validators import MinValueValidator
 from django.core.exceptions import ValidationError
@@ -54,3 +55,47 @@ class Product(models.Model):
     def soft_delete(self):
         self.is_active = False
         self.save(update_fields=['is_active', 'updated_at'])
+
+
+class StockMovementReason(models.TextChoices):
+    RESERVE = 'RESERVE', 'Order Reservation'
+    CANCEL_RELEASE = 'CANCEL_RELEASE', 'Order Cancellation Release'
+    REJECT_RELEASE = 'REJECT_RELEASE', 'Order Rejection Release'
+    ADMIN_ADJUST = 'ADMIN_ADJUST', 'Admin Adjustment'
+
+
+class StockMovement(models.Model):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='stock_movements')
+    order = models.ForeignKey(
+        'orders.Order',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='stock_movements',
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='stock_movements',
+    )
+    reason = models.CharField(
+        max_length=20,
+        choices=StockMovementReason.choices,
+        db_index=True,
+    )
+    delta = models.IntegerField(
+        help_text="Signed stock change (negative for reservation, positive for release)"
+    )
+    stock_before = models.PositiveIntegerField()
+    stock_after = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        verbose_name = 'Stock Movement'
+        verbose_name_plural = 'Stock Movements'
+
+    def __str__(self):
+        return f"{self.product.sku} ({self.delta:+d}) [{self.reason}]"

@@ -1,10 +1,12 @@
-﻿from rest_framework import viewsets
+﻿from rest_framework import permissions, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 
 from common.permissions import IsAdminOrReadOnly
 from .models import Product
-from .serializers import ProductSerializer
+from .serializers import ProductSerializer, StockMovementSerializer
 
 class ProductViewSet(viewsets.ModelViewSet):
     """
@@ -32,3 +34,17 @@ class ProductViewSet(viewsets.ModelViewSet):
         Soft-delete product by setting is_active=False (TASK-002 soft delete).
         """
         instance.soft_delete()
+
+    @action(detail=True, methods=['get'], url_path='movements', permission_classes=[permissions.IsAdminUser])
+    def movements(self, request, pk=None):
+        """
+        Return paginated stock movement audit history for a product (admin only).
+        """
+        product = self.get_object()
+        queryset = product.stock_movements.select_related('product', 'actor', 'order')
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = StockMovementSerializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = StockMovementSerializer(queryset, many=True)
+        return Response(serializer.data)

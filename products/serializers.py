@@ -1,6 +1,6 @@
 ﻿from decimal import Decimal
 from rest_framework import serializers
-from .models import Product
+from .models import Product, StockMovement
 
 class ProductSerializer(serializers.ModelSerializer):
     class Meta:
@@ -33,3 +33,28 @@ class ProductSerializer(serializers.ModelSerializer):
         if not sku:
             raise serializers.ValidationError("SKU cannot be blank or whitespace only.")
         return sku
+
+
+class StockMovementSerializer(serializers.ModelSerializer):
+    product_sku = serializers.CharField(source='product.sku', read_only=True)
+    actor_username = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StockMovement
+        fields = [
+            'id',
+            'product',
+            'product_sku',
+            'order',
+            'actor',
+            'actor_username',
+            'reason',
+            'delta',
+            'stock_before',
+            'stock_after',
+            'created_at',
+        ]
+        read_only_fields = fields
+
+    def get_actor_username(self, obj):
+        return obj.actor.username if obj.actor else None

@@ -48,7 +48,7 @@ class OrderAdmin(admin.ModelAdmin):
         error_count = 0
         for order in queryset:
             try:
-                OrderService.reject_order(order.id)
+                OrderService.reject_order(order.id, actor=request.user)
                 success_count += 1
             except (InvalidOrderStateException, Http404):
                 error_count += 1
