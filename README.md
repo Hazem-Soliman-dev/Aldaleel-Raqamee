@@ -1,5 +1,10 @@
 # Product Inventory & Stock Reservation System
 
+[![CI](https://github.com/Hazem-Soliman-dev/Aldaleel-Raqamee/actions/workflows/ci.yml/badge.svg)](https://github.com/Hazem-Soliman-dev/Aldaleel-Raqamee/actions/workflows/ci.yml)
+![Django](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white)
+![DRF](https://img.shields.io/badge/DRF-3.18-A30000)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+
 A complete, production-ready Django backend for managing product inventory, reserving stock on order creation, and safely releasing reserved stock upon cancellation under high concurrency.
 
 Built with ACID transactional guarantees, row-level locking (`select_for_update`), role-based permissions, and conflict management (HTTP `409`) to prevent negative stock and double releases.
@@ -29,7 +34,7 @@ The system includes pre-configured accounts for testing both **Admin** and **Cus
 
 ---
 
-## 🖥️ Two Primary Interfaces
+## 🖥️ Primary Interfaces & API Docs
 
 ### 1. Visual Storefront — `/shop/`
 
@@ -38,15 +43,25 @@ The main customer-facing interface served at `/shop/` (also reachable from the r
 | Screen | URL | What You Can Do |
 |---|---|---|
 | **Root Redirect** | `http://127.0.0.1:8000/` | Automatically redirects to `/shop/` |
-| **Storefront** | `http://127.0.0.1:8000/shop/` | Browse products, build a multi-item order cart, place orders, view & cancel your orders |
+| **Storefront** | `http://127.0.0.1:8000/shop/` | Live search, stock filter & sort, multi-item cart, reload-free order create/cancel/approve/reject, order status filter pills, and one-click demo login |
 
 ### 2. Admin Dashboard — `/admin/`
 
-The Django Admin panel for staff management of products, orders, and users.
+The Django Admin panel for staff management of products, orders, stock movement audit logs, and users.
 
 | Screen | URL | What You Can Do |
 |---|---|---|
-| **Admin Dashboard** | `http://127.0.0.1:8000/admin/` | Full product CRUD, order list with inline items, approve/reject orders via bulk actions (Login: `admin` / `admin123`) |
+| **Admin Dashboard** | `http://127.0.0.1:8000/admin/` | Full product CRUD, order list with inline items, approve/reject orders via bulk actions, and read-only `StockMovement` audit ledger (Login: `admin` / `admin123`) |
+
+### 3. OpenAPI / Swagger Docs & Audit Endpoints
+
+| Endpoint | Access | Description |
+|---|---|---|
+| **`/api/docs/`** | Public | Interactive Swagger UI powered by `drf-spectacular` |
+| **`/api/redoc/`** | Public | ReDoc API reference |
+| **`/api/schema/`** | Public | OpenAPI 3 JSON/YAML schema |
+| **`/api/products/<id>/movements/`** | Admin only | Paginated `StockMovement` audit history per product |
+| **`POST /api/orders/`** | Authenticated | Supports `Idempotency-Key` header to prevent duplicate reservations on retries |
 
 ---
 
@@ -159,11 +174,14 @@ The Django Admin panel for staff management of products, orders, and users.
 
 ## 🌟 Key Features
 
-- **Interactive Visual Storefront (`/shop/`)**: Front-end shopping UI with interactive cart building, real-time stock indicators, and session-isolated order history per customer.
-- **Role-Based Access Control**:
-  - **Admins (`is_staff=True`)**: Full product management in `/admin/`, view all customer orders, approve/reject orders from both `/shop/` and `/admin/`.
-  - **Customers (`is_staff=False`)**: Browse active catalog, build cart, create orders, reserve stock, and cancel their own pending orders.
-  - **Guests**: Browse catalog only; must log in to place orders.
+- **Interactive Visual Storefront (`/shop/`)**: Live catalog search, stock filtering, sorting, order status filter pills, reload-free order actions, XSS-safe DOM rendering, and optional one-click demo login (`POST /shop/demo-login/`).
+- **Role-Based Access Control & IDOR Protection**:
+  - **Admins (`is_staff=True`)**: Full product management in `/admin/`, view all customer orders and stock movements, approve/reject/cancel orders.
+  - **Customers (`is_staff=False`)**: Authenticated access to `/api/orders/` scoped strictly to `Order.user` ownership; cannot view or cancel another customer's order.
+  - **Guests**: Browse catalog only; must log in to place or view orders.
+- **Inventory Audit Ledger (`StockMovement`)**: Every reservation (`RESERVE`), cancellation (`CANCEL_RELEASE`), rejection (`REJECT_RELEASE`), and admin stock edit (`ADMIN_ADJUST`) records `delta`, `stock_before`, `stock_after`, `order`, and `actor`.
+- **Idempotent Order Creation**: Supports the `Idempotency-Key` HTTP header on `POST /api/orders/` so retries return the original order (`200 OK`) without deducting stock twice (and rejects cross-user key reuse with `409 Conflict`).
+- **Database Integrity & Production Hardening**: DB-level `CheckConstraint`s (`price > 0`, `stock_quantity >= 0`), Gunicorn + WhiteNoise static serving, and strict HTTPS/cookie security defaults when `DEBUG=False`.
 - **Atomic Stock Reservation**: Multi-item order creation with row locking (`select_for_update()`) inside an atomic transaction. If any item has insufficient stock, the transaction rolls back cleanly with **zero partial reservation**.
 - **Order Lifecycle Management**:
   - `PENDING`: Initial state upon order creation with reserved stock.
@@ -171,7 +189,7 @@ The Django Admin panel for staff management of products, orders, and users.
   - `REJECTED`: Admin rejects order, restoring reserved stock to catalog.
   - `CANCELLED`: Customer/Admin cancels order, restoring reserved stock.
 - **Safe Stock Release**: Idempotent cancellation and rejection that restore reserved quantities. Rejects invalid state transitions or double releases with `409 Conflict`.
-- **Concurrency & Deadlock Safety**: Deterministic sorted lock acquisition on products prevents database deadlocks under high concurrency.
+- **Concurrency & Deadlock Safety**: Deterministic sorted lock acquisition on products prevents database deadlocks under high concurrency, verified in GitHub Actions against PostgreSQL 16.
 - **Dual Database Architecture**: Defaults to **SQLite** for zero-friction local development, and switches automatically to **PostgreSQL 16** via Docker Compose or `DATABASE_URL`.
 - **Database Backup & Seed Fixture**: Pre-populated sample data fixture (`backup.json`) with sample products and orders.
 
@@ -179,12 +197,12 @@ The Django Admin panel for staff management of products, orders, and users.
 
 ## 🏗️ Tech Stack
 
-- **Framework**: Django 5.2 + Django REST Framework 3.18
+- **Framework**: Django 5.2 + Django REST Framework 3.18 + `drf-spectacular` (OpenAPI 3)
 - **Language**: Python 3.11+ / 3.12 / 3.14
-- **Database**: SQLite (local fallback) / PostgreSQL 16 (production & Docker)
+- **Database**: SQLite (local fallback) / PostgreSQL 16 (production, Docker, and CI)
 - **Filtering & Search**: `django-filter` + DRF Search & Ordering filters
-- **Testing**: Django Test Framework + `pytest-django` + multi-threaded concurrency test suite
-- **Containerization**: Docker + Docker Compose
+- **Testing & CI**: Django Test Framework + `pytest-django` + GitHub Actions PostgreSQL 16 concurrency suite
+- **Deployment & Serving**: Gunicorn + WhiteNoise + Docker Compose + Vercel
 
 ---
 
@@ -347,10 +365,17 @@ A cross-database JSON fixture is committed at `backup.json` containing sample pr
 
 ```
 Aldaleel-Raqamee/
+├── .github/
+│   └── workflows/
+│       └── ci.yml         # GitHub Actions CI (PostgreSQL 16 + SQLite test jobs)
 ├── config/                # Django project configuration (settings, urls, wsgi, asgi)
 ├── common/                # Shared utilities, custom exceptions (409 Conflict), pagination, permissions
-├── products/              # Product model, serializers, views, admin, tests
+├── products/              # Product & StockMovement models, serializers, views, admin, tests
 ├── orders/                # Order, OrderItem, atomic reservation/cancellation service, tests
+├── static/
+│   └── shop/
+│       ├── app.js         # Reload-free storefront cart, filtering, and API client
+│       └── styles.css     # Storefront styling
 ├── templates/
 │   └── shop.html          # Visual storefront UI (rendered at /shop/)
 ├── backup.json            # Seed database fixture
