@@ -1,0 +1,94 @@
+:root {
+    --ar-blue: #0b3b60;
+    --ar-blue-hover: #072a46;
+    --ar-red: #d92d20;
+    --ar-bg: #f8fafc;
+    --ar-card-bg: #ffffff;
+}
+
+body {
+    background-color: var(--ar-bg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #1e293b;
+}
+
+.navbar-brand {
+    color: var(--ar-blue) !important;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+}
+
+.badge-pending {
+    background-color: #fef08a;
+    color: #854d0e;
+    border: 1px solid #facc15;
+    font-weight: 600;
+}
+
+.badge-cancelled {
+    background-color: #f1f5f9;
+    color: #64748b;
+    border: 1px solid #cbd5e1;
+    font-weight: 600;
+}
+
+.card {
+    border-radius: 14px;
+    border: 1px solid #e2e8f0;
+    background: var(--ar-card-bg);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.card-header {
+    background-color: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    font-weight: 600;
+    border-radius: 14px 14px 0 0 !important;
+}
+
+.btn-primary {
+    background-color: var(--ar-blue);
+    border-color: var(--ar-blue);
+    font-weight: 500;
+}
+
+.btn-primary:hover {
+    background-color: var(--ar-blue-hover);
+    border-color: var(--ar-blue-hover);
+}
+
+.stock-pill {
+    font-size: 0.8rem;
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-weight: 500;
+}
+
+.qty-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: bold;
+}
+
+.cart-qty-input {
+    width: 55px;
+    text-align: center;
+    font-weight: 600;
+    padding: 2px 4px;
+}
+
+.table > :not(caption) > * > * {
+    padding: 0.85rem 1rem;
+}
+
+.empty-cart-box {
+    border: 2px dashed #cbd5e1;
+    border-radius: 12px;
+    padding: 30px 20px;
+    text-align: center;
+    background: #f8fafc;
+}
