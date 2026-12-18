@@ -16,7 +16,7 @@ class OrderService:
     """
 
     @classmethod
-    def create_order(cls, customer_name: str, items_data: list[dict]) -> Order:
+    def create_order(cls, customer_name: str, items_data: list[dict], user=None) -> Order:
         """
         Atomically reserves stock and creates an order with its line items.
 
@@ -82,19 +82,20 @@ class OrderService:
 
             # Create the order record with PENDING status
             order = Order.objects.create(
+                user=user,
                 customer_name=customer_name,
                 status=OrderStatus.PENDING
             )
 
-            # Create order item records with unit_price snapshots
+            # Create order item records with unit_price snapshots (consolidated per product)
             order_items = [
                 OrderItem(
                     order=order,
-                    product=product_map[item['product_id']],
-                    quantity=item['quantity'],
-                    unit_price=product_map[item['product_id']].price
+                    product=product_map[pid],
+                    quantity=consolidated[pid],
+                    unit_price=product_map[pid].price,
                 )
-                for item in items_data
+                for pid in sorted_product_ids
             ]
             OrderItem.objects.bulk_create(order_items)
 

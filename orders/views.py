@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.shortcuts import render
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
@@ -25,14 +26,11 @@ def shop_view(request):
         names = [request.user.username]
         if request.user.get_full_name():
             names.append(request.user.get_full_name())
-        orders = Order.objects.prefetch_related('items__product').filter(customer_name__in=names)[:30]
+        orders = Order.objects.prefetch_related('items__product').filter(
+            Q(user=request.user) | Q(user__isnull=True, customer_name__in=names)
+        )[:30]
     else:
-        # Unauthenticated guests ONLY see orders they created in their current browser session
-        session_order_ids = request.session.get('my_order_ids', [])
-        if session_order_ids:
-            orders = Order.objects.prefetch_related('items__product').filter(id__in=session_order_ids)[:30]
-        else:
-            orders = Order.objects.none()
+        orders = Order.objects.none()
 
     return render(request, 'shop.html', {
         'products': products,
@@ -45,10 +43,11 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for managing Orders and Stock Reservations.
     - Admins: See all orders across all customers.
-    - Authenticated Customers: Automatically isolated to ONLY see their own orders.
-    - Guests / Anonymous: Can view their created order details or filter by customer_name.
+    - Authenticated Customers: Automatically isolated to ONLY see/cancel their own orders.
+    - Anonymous / Unauthenticated users: Denied access (IsAuthenticated required).
     """
     serializer_class = OrderDetailSerializer
+    permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     filterset_fields = ['status']
     search_fields = ['customer_name', 'id']
@@ -61,23 +60,15 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
         if user and (user.is_staff or user.is_superuser):
             # Admins see all orders
             return queryset.all()
-        elif user and user.is_authenticated:
-            # Customers only see their own orders
-            names = [user.username]
-            if user.get_full_name():
-                names.append(user.get_full_name())
-            return queryset.filter(customer_name__in=names)
-        
-        # Guest / anonymous filtering
-        customer_name = self.request.query_params.get('customer_name')
-        if customer_name:
-            return queryset.filter(customer_name=customer_name)
-        return queryset.all()
+        names = [user.username]
+        if user.get_full_name():
+            names.append(user.get_full_name())
+        return queryset.filter(Q(user=user) | Q(user__isnull=True, customer_name__in=names))
 
     def create(self, request, *args, **kwargs):
         """
         Create order and reserve stock atomically (US-002).
-        If customer is logged in and customer_name is omitted, defaults to username.
+        If customer_name is omitted, defaults to user's full name or username.
         """
         data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
         if not data.get('customer_name') and request.user and request.user.is_authenticated:
@@ -88,16 +79,9 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
 
         order = OrderService.create_order(
             customer_name=serializer.validated_data['customer_name'],
-            items_data=serializer.validated_data['items']
+            items_data=serializer.validated_data['items'],
+            user=request.user,
         )
-
-        # Record in session for guest tracking
-        if hasattr(request, 'session'):
-            my_order_ids = request.session.get('my_order_ids', [])
-            if order.id not in my_order_ids:
-                my_order_ids.append(order.id)
-                request.session['my_order_ids'] = my_order_ids
-                request.session.modified = True
 
         order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
         output_serializer = OrderDetailSerializer(order_detailed)
@@ -127,8 +111,10 @@ class OrderViewSet(viewsets.ReadOnlyModelViewSet):
     def cancel(self, request, pk=None):
         """
         Cancel a PENDING order and safely release reserved stock (US-003).
+        Scoped via get_object() so customers can only cancel their own orders.
         """
-        order = OrderService.cancel_order(order_id=pk)
+        order = self.get_object()
+        order = OrderService.cancel_order(order_id=order.id)
         order_detailed = Order.objects.prefetch_related('items__product').get(id=order.id)
         output_serializer = OrderDetailSerializer(order_detailed)
         return Response(output_serializer.data, status=status.HTTP_200_OK)

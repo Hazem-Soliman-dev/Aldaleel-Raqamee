@@ -1,5 +1,7 @@
 from django.contrib import admin
 from django.contrib import messages
+from django.http import Http404
+from common.exceptions import InvalidOrderStateException
 from .models import Order, OrderItem
 from .services import OrderService
 
@@ -30,7 +32,7 @@ class OrderAdmin(admin.ModelAdmin):
             try:
                 OrderService.approve_order(order.id)
                 success_count += 1
-            except Exception as e:
+            except (InvalidOrderStateException, Http404):
                 error_count += 1
         if success_count:
             self.message_user(request, f"Successfully approved {success_count} order(s).", messages.SUCCESS)
@@ -45,7 +47,7 @@ class OrderAdmin(admin.ModelAdmin):
             try:
                 OrderService.reject_order(order.id)
                 success_count += 1
-            except Exception as e:
+            except (InvalidOrderStateException, Http404):
                 error_count += 1
         if success_count:
             self.message_user(request, f"Successfully rejected {success_count} order(s) and restored reserved stock.", messages.SUCCESS)

@@ -1,4 +1,5 @@
 from decimal import Decimal
+from django.conf import settings
 from django.db import models
 from django.core.validators import MinValueValidator
 from products.models import Product
@@ -10,6 +11,14 @@ class OrderStatus(models.TextChoices):
     CANCELLED = 'CANCELLED', 'Cancelled'
 
 class Order(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='orders',
+        help_text="Authenticated user who placed this order",
+    )
     customer_name = models.CharField(max_length=255, help_text="Customer identifier / name")
     status = models.CharField(
         max_length=20,

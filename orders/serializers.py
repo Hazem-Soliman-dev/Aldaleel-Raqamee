@@ -48,6 +48,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id',
+            'user',
             'customer_name',
             'status',
             'total_amount',
