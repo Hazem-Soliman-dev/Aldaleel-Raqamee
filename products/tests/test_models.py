@@ -54,3 +54,12 @@ class ProductModelTest(TestCase):
         self.product.soft_delete()
         self.product.refresh_from_db()
         self.assertFalse(self.product.is_active)
+
+    def test_product_db_check_constraint_rejects_zero_price(self):
+        with self.assertRaises(IntegrityError):
+            Product.objects.create(
+                name="Zero Price DB",
+                sku="DBZERO-001",
+                price=Decimal("0.00"),
+                stock_quantity=1
+            )

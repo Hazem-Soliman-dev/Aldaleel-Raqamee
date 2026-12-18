@@ -39,6 +39,7 @@ class OrderAPITest(TestCase):
         )
 
     def test_create_order_success_reserves_stock(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Bob",
             "items": [
@@ -48,6 +49,7 @@ class OrderAPITest(TestCase):
         }
         response = self.client.post('/api/orders/', payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['user'], self.customer1.id)
         self.assertEqual(response.data['customer_name'], "Bob")
         self.assertEqual(response.data['status'], "PENDING")
         self.assertEqual(len(response.data['items']), 2)
@@ -92,6 +94,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(res_admin.data['count'], 2)
 
     def test_create_order_insufficient_stock_returns_409(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Charlie",
             "items": [
@@ -107,6 +110,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(Order.objects.count(), 0)
 
     def test_create_order_atomic_rollback_on_partial_failure(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "David",
             "items": [
@@ -124,6 +128,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(Order.objects.count(), 0)
 
     def test_create_order_empty_items_rejected(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Eve",
             "items": []
@@ -132,6 +137,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_create_order_zero_quantity_rejected(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Frank",
             "items": [{"product_id": self.p1.id, "quantity": 0}]
@@ -140,6 +146,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_create_order_nonexistent_product_rejected(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Grace",
             "items": [{"product_id": 99999, "quantity": 1}]
@@ -148,6 +155,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_create_order_inactive_product_rejected(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Helen",
             "items": [{"product_id": self.p_inactive.id, "quantity": 1}]
@@ -156,6 +164,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_cancel_pending_order_restores_stock(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Ivan",
             "items": [{"product_id": self.p1.id, "quantity": 3}]
@@ -174,6 +183,7 @@ class OrderAPITest(TestCase):
         self.assertEqual(self.p1.stock_quantity, 10)
 
     def test_cancel_already_cancelled_order_returns_409_and_prevents_double_release(self):
+        self.client.force_authenticate(user=self.customer1)
         payload = {
             "customer_name": "Julia",
             "items": [{"product_id": self.p1.id, "quantity": 4}]
@@ -193,10 +203,12 @@ class OrderAPITest(TestCase):
         self.assertEqual(self.p1.stock_quantity, 10)
 
     def test_cancel_nonexistent_order_returns_404(self):
+        self.client.force_authenticate(user=self.customer1)
         response = self.client.post('/api/orders/99999/cancel/')
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_list_and_retrieve_orders(self):
+        self.client.force_authenticate(user=self.customer1)
         self.client.post('/api/orders/', {
             "customer_name": "Kevin",
             "items": [{"product_id": self.p1.id, "quantity": 1}]
@@ -286,5 +298,72 @@ class OrderAPITest(TestCase):
         # Reject approved order returns 409
         res_rej = self.client.post(f'/api/orders/{order.id}/reject/')
         self.assertEqual(res_rej.status_code, status.HTTP_409_CONFLICT)
+
+    def test_anonymous_cannot_access_or_create_or_cancel_orders(self):
+        order = OrderService.create_order(
+            "alice",
+            [{"product_id": self.p1.id, "quantity": 1}],
+            user=self.customer1,
+        )
+
+        res_list = self.client.get('/api/orders/')
+        self.assertEqual(res_list.status_code, status.HTTP_403_FORBIDDEN)
+
+        res_create = self.client.post('/api/orders/', {
+            "customer_name": "Anon",
+            "items": [{"product_id": self.p1.id, "quantity": 1}],
+        }, format='json')
+        self.assertEqual(res_create.status_code, status.HTTP_403_FORBIDDEN)
+
+        res_cancel = self.client.post(f'/api/orders/{order.id}/cancel/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_customer_cannot_cancel_another_customers_order(self):
+        order = OrderService.create_order(
+            "alice",
+            [{"product_id": self.p1.id, "quantity": 2}],
+            user=self.customer1,
+        )
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 8)
+
+        self.client.force_authenticate(user=self.customer2)
+        res_cancel = self.client.post(f'/api/orders/{order.id}/cancel/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_404_NOT_FOUND)
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, OrderStatus.PENDING)
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 8)
+
+    def test_admin_can_cancel_any_pending_order(self):
+        order = OrderService.create_order(
+            "alice",
+            [{"product_id": self.p1.id, "quantity": 2}],
+            user=self.customer1,
+        )
+        self.client.force_authenticate(user=self.admin_user)
+        res_cancel = self.client.post(f'/api/orders/{order.id}/cancel/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_cancel.data['status'], OrderStatus.CANCELLED)
+
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 10)
+
+    def test_create_order_consolidates_duplicate_product_items(self):
+        self.client.force_authenticate(user=self.customer1)
+        payload = {
+            "items": [
+                {"product_id": self.p1.id, "quantity": 2},
+                {"product_id": self.p1.id, "quantity": 3},
+            ]
+        }
+        response = self.client.post('/api/orders/', payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(response.data['items']), 1)
+        self.assertEqual(response.data['items'][0]['quantity'], 5)
+
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 5)
 
 

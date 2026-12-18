@@ -1,6 +1,7 @@
 ﻿import time
 import concurrent.futures
 from decimal import Decimal
+from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase
 from django.db import connection
 from django.db.utils import OperationalError
@@ -9,6 +10,8 @@ from rest_framework.test import APIClient
 from products.models import Product
 from orders.models import Order, OrderStatus
 from orders.services import OrderService
+
+User = get_user_model()
 
 class ConcurrencyTest(TransactionTestCase):
     """
@@ -20,6 +23,7 @@ class ConcurrencyTest(TransactionTestCase):
     reset_sequences = True
 
     def setUp(self):
+        self.user = User.objects.create_user(username='con_user', email='con@t.com', password='p')
         self.product = Product.objects.create(
             name="Limited Edition Sneaker",
             sku="SNK-001",
@@ -33,6 +37,7 @@ class ConcurrencyTest(TransactionTestCase):
 
     def _attempt_order(self, customer_id):
         client = APIClient()
+        client.force_authenticate(user=self.user)
         response = client.post('/api/orders/', {
             "customer_name": f"Customer-{customer_id}",
             "items": [{"product_id": self.product.id, "quantity": 1}]
@@ -77,6 +82,7 @@ class ConcurrencyTest(TransactionTestCase):
 
     def _attempt_cancel(self, order_id):
         client = APIClient()
+        client.force_authenticate(user=self.user)
         response = client.post(f'/api/orders/{order_id}/cancel/')
         connection.close()
         return response.status_code
@@ -88,7 +94,11 @@ class ConcurrencyTest(TransactionTestCase):
         and stock is restored exactly once.
         """
         # Create an order reserving 2 units
-        order = OrderService.create_order("Customer-ConCancel", [{"product_id": self.product.id, "quantity": 2}])
+        order = OrderService.create_order(
+            "Customer-ConCancel",
+            [{"product_id": self.product.id, "quantity": 2}],
+            user=self.user,
+        )
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, 1)
 
