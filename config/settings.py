@@ -36,6 +36,8 @@ def _parse_csrf_origins():
 
 CSRF_TRUSTED_ORIGINS = _parse_csrf_origins()
 
+_HAS_SPECTACULAR = importlib.util.find_spec('drf_spectacular') is not None
+
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -46,6 +48,11 @@ INSTALLED_APPS = [
 
     'rest_framework',
     'django_filters',
+    *(
+        ['drf_spectacular']
+        if _HAS_SPECTACULAR
+        else []
+    ),
 
     'common',
     'products',
@@ -191,4 +198,18 @@ REST_FRAMEWORK = {
         'rest_framework.renderers.JSONRenderer',
         'rest_framework.renderers.BrowsableAPIRenderer',
     ],
+    **(
+        {'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema'}
+        if _HAS_SPECTACULAR
+        else {}
+    ),
 }
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Aldaleel Raqamee Inventory & Stock Reservation API',
+    'DESCRIPTION': 'Atomic inventory management, stock reservation, and order lifecycle API.',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+}
+
+ALLOW_DEMO_LOGIN = os.getenv('ALLOW_DEMO_LOGIN', 'True').lower() in ('true', '1', 't', 'yes')
