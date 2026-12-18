@@ -5,7 +5,7 @@ from django.http import Http404
 from rest_framework import serializers
 
 from common.exceptions import InsufficientStockException, InvalidOrderStateException
-from products.models import Product
+from products.models import Product, StockMovement, StockMovementReason
 from .models import Order, OrderItem, OrderStatus
 
 class OrderService:
@@ -15,7 +15,13 @@ class OrderService:
     """
 
     @classmethod
-    def create_order(cls, customer_name: str, items_data: list[dict], user=None) -> Order:
+    def create_order(
+        cls,
+        customer_name: str,
+        items_data: list[dict],
+        user=None,
+        idempotency_key: str | None = None,
+    ) -> Order:
         """
         Atomically reserves stock and creates an order with its line items.
 
@@ -32,6 +38,8 @@ class OrderService:
         if not customer_name:
             raise serializers.ValidationError({"customer_name": "Customer name cannot be empty."})
 
+        idempotency_key = idempotency_key.strip() or None if idempotency_key else None
+
         # Consolidate requested quantities per product
         consolidated = defaultdict(int)
         for item in items_data:
@@ -45,6 +53,16 @@ class OrderService:
         sorted_product_ids = sorted(consolidated.keys())
 
         with transaction.atomic():
+            if idempotency_key:
+                existing = Order.objects.filter(idempotency_key=idempotency_key).first()
+                if existing:
+                    if user is not None and existing.user_id is not None and existing.user_id != user.id:
+                        raise InvalidOrderStateException(
+                            "Idempotency-Key has already been used by another user."
+                        )
+                    existing._was_created = False
+                    return existing
+
             # Acquire row-level locks on requested products
             products_qs = Product.objects.select_for_update().filter(id__in=sorted_product_ids)
             product_map = {p.id: p for p in products_qs}
@@ -76,18 +94,24 @@ class OrderService:
             # Deduct stock for all products in a single bulk update
             now = timezone.now()
             products_to_update = []
+            movement_snapshots = []
             for pid in sorted_product_ids:
                 product = product_map[pid]
-                product.stock_quantity -= consolidated[pid]
+                qty = consolidated[pid]
+                stock_before = product.stock_quantity
+                stock_after = stock_before - qty
+                product.stock_quantity = stock_after
                 product.updated_at = now
                 products_to_update.append(product)
+                movement_snapshots.append((product, stock_before, qty, stock_after))
             Product.objects.bulk_update(products_to_update, ['stock_quantity', 'updated_at'])
 
             # Create the order record with PENDING status
             order = Order.objects.create(
                 user=user,
                 customer_name=customer_name,
-                status=OrderStatus.PENDING
+                status=OrderStatus.PENDING,
+                idempotency_key=idempotency_key,
             )
 
             # Create order item records with unit_price snapshots (consolidated per product)
@@ -102,6 +126,21 @@ class OrderService:
             ]
             OrderItem.objects.bulk_create(order_items)
 
+            # Record stock reservation movements
+            StockMovement.objects.bulk_create([
+                StockMovement(
+                    product=product,
+                    order=order,
+                    actor=user,
+                    reason=StockMovementReason.RESERVE,
+                    delta=-qty,
+                    stock_before=stock_before,
+                    stock_after=stock_after,
+                )
+                for product, stock_before, qty, stock_after in movement_snapshots
+            ])
+
+            order._was_created = True
             return order
 
     @classmethod
@@ -134,6 +173,8 @@ class OrderService:
         target_status: str,
         timestamp_field: str,
         action_label: str,
+        movement_reason: str,
+        actor=None,
     ) -> Order:
         """
         Atomically transition a PENDING order to a terminal release status (REJECTED/CANCELLED)
@@ -162,22 +203,41 @@ class OrderService:
 
             now = timezone.now()
             products_to_update = []
+            movement_snapshots = []
             for pid in product_ids:
                 product = product_map.get(pid)
                 if product:
-                    product.stock_quantity += restored[pid]
+                    qty = restored[pid]
+                    stock_before = product.stock_quantity
+                    stock_after = stock_before + qty
+                    product.stock_quantity = stock_after
                     product.updated_at = now
                     products_to_update.append(product)
+                    movement_snapshots.append((product, stock_before, qty, stock_after))
             if products_to_update:
                 Product.objects.bulk_update(products_to_update, ['stock_quantity', 'updated_at'])
 
             order.status = target_status
             setattr(order, timestamp_field, now)
             order.save(update_fields=['status', timestamp_field, 'updated_at'])
+
+            if movement_snapshots:
+                StockMovement.objects.bulk_create([
+                    StockMovement(
+                        product=product,
+                        order=order,
+                        actor=actor,
+                        reason=movement_reason,
+                        delta=qty,
+                        stock_before=stock_before,
+                        stock_after=stock_after,
+                    )
+                    for product, stock_before, qty, stock_after in movement_snapshots
+                ])
             return order
 
     @classmethod
-    def reject_order(cls, order_id: int) -> Order:
+    def reject_order(cls, order_id: int, actor=None) -> Order:
         """
         Atomically rejects a PENDING order by an administrator and restores reserved stock.
         """
@@ -186,10 +246,12 @@ class OrderService:
             target_status=OrderStatus.REJECTED,
             timestamp_field='rejected_at',
             action_label='rejected',
+            movement_reason=StockMovementReason.REJECT_RELEASE,
+            actor=actor,
         )
 
     @classmethod
-    def cancel_order(cls, order_id: int) -> Order:
+    def cancel_order(cls, order_id: int, actor=None) -> Order:
         """
         Atomically cancels a PENDING order and restores reserved stock.
 
@@ -203,4 +265,6 @@ class OrderService:
             target_status=OrderStatus.CANCELLED,
             timestamp_field='cancelled_at',
             action_label='cancelled',
+            movement_reason=StockMovementReason.CANCEL_RELEASE,
+            actor=actor,
         )
