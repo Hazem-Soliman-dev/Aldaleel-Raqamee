@@ -30,6 +30,16 @@ class Product(models.Model):
         ordering = ['-created_at']
         verbose_name = 'Product'
         verbose_name_plural = 'Products'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gt=Decimal('0.00')),
+                name='product_price_gt_zero',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(stock_quantity__gte=0),
+                name='product_stock_quantity_gte_zero',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.sku})"
