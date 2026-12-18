@@ -1,10 +1,10 @@
 from decimal import Decimal
 from django.contrib import admin
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
-from products.models import Product
+from products.models import Product, StockMovement, StockMovementReason
 from orders.admin import OrderAdmin
 from orders.models import Order, OrderItem, OrderStatus
 from orders.services import OrderService
@@ -427,5 +427,111 @@ class OrderAPITest(TestCase):
         self.assertEqual(len(totals), 3)
         for total in totals:
             self.assertEqual(total, Decimal("1150.00"))
+
+    def test_idempotency_key_prevents_duplicate_order_and_stock_deduction(self):
+        self.client.force_authenticate(user=self.customer1)
+        payload = {
+            "items": [{"product_id": self.p1.id, "quantity": 2}],
+        }
+        res1 = self.client.post(
+            '/api/orders/',
+            payload,
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='idem-key-123',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+
+        res2 = self.client.post(
+            '/api/orders/',
+            payload,
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='idem-key-123',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(res2.data['id'], res1.data['id'])
+        self.assertEqual(res2.data['idempotency_key'], 'idem-key-123')
+        self.assertEqual(Order.objects.count(), 1)
+
+        self.p1.refresh_from_db()
+        self.assertEqual(self.p1.stock_quantity, 8)
+
+    def test_idempotency_key_cannot_be_reused_by_another_user(self):
+        self.client.force_authenticate(user=self.customer1)
+        res1 = self.client.post(
+            '/api/orders/',
+            {"items": [{"product_id": self.p1.id, "quantity": 1}]},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='shared-key-1',
+        )
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+
+        self.client.force_authenticate(user=self.customer2)
+        res2 = self.client.post(
+            '/api/orders/',
+            {"items": [{"product_id": self.p1.id, "quantity": 1}]},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='shared-key-1',
+        )
+        self.assertEqual(res2.status_code, status.HTTP_409_CONFLICT)
+
+    def test_stock_movements_recorded_for_reserve_cancel_and_reject(self):
+        self.client.force_authenticate(user=self.customer1)
+        res_create = self.client.post(
+            '/api/orders/',
+            {"items": [{"product_id": self.p1.id, "quantity": 2}]},
+            format='json',
+        )
+        self.assertEqual(res_create.status_code, status.HTTP_201_CREATED)
+        order1_id = res_create.data['id']
+
+        reserve_move = StockMovement.objects.get(order_id=order1_id, reason=StockMovementReason.RESERVE)
+        self.assertEqual(reserve_move.delta, -2)
+        self.assertEqual(reserve_move.stock_before, 10)
+        self.assertEqual(reserve_move.stock_after, 8)
+        self.assertEqual(reserve_move.actor, self.customer1)
+
+        res_cancel = self.client.post(f'/api/orders/{order1_id}/cancel/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
+
+        cancel_move = StockMovement.objects.get(order_id=order1_id, reason=StockMovementReason.CANCEL_RELEASE)
+        self.assertEqual(cancel_move.delta, 2)
+        self.assertEqual(cancel_move.stock_before, 8)
+        self.assertEqual(cancel_move.stock_after, 10)
+        self.assertEqual(cancel_move.actor, self.customer1)
+
+        res_create2 = self.client.post(
+            '/api/orders/',
+            {"items": [{"product_id": self.p1.id, "quantity": 3}]},
+            format='json',
+        )
+        self.assertEqual(res_create2.status_code, status.HTTP_201_CREATED)
+        order2_id = res_create2.data['id']
+
+        self.client.force_authenticate(user=self.admin_user)
+        res_reject = self.client.post(f'/api/orders/{order2_id}/reject/')
+        self.assertEqual(res_reject.status_code, status.HTTP_200_OK)
+
+        reject_move = StockMovement.objects.get(order_id=order2_id, reason=StockMovementReason.REJECT_RELEASE)
+        self.assertEqual(reject_move.delta, 3)
+        self.assertEqual(reject_move.stock_before, 7)
+        self.assertEqual(reject_move.stock_after, 10)
+        self.assertEqual(reject_move.actor, self.admin_user)
+
+    def test_demo_login_logs_in_customer_and_admin(self):
+        res_cust = self.client.post('/shop/demo-login/', {'role': 'customer'})
+        self.assertEqual(res_cust.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(res_cust.headers.get('Location'), '/shop/')
+        res_shop_cust = self.client.get('/shop/')
+        self.assertContains(res_shop_cust, 'Logged in as customer')
+
+        res_adm = self.client.post('/shop/demo-login/', {'role': 'admin'})
+        self.assertEqual(res_adm.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(res_adm.headers.get('Location'), '/shop/')
+        res_shop_adm = self.client.get('/shop/')
+        self.assertContains(res_shop_adm, 'Logged in as admin')
+
+        with override_settings(ALLOW_DEMO_LOGIN=False):
+            res_disabled = self.client.post('/shop/demo-login/', {'role': 'customer'})
+            self.assertEqual(res_disabled.status_code, status.HTTP_403_FORBIDDEN)
 
 
